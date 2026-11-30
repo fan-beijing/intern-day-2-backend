@@ -255,14 +255,48 @@ export DATABASE_URL="sqlite:///$(pwd)/data/app.db"   # 本机跑时不要用容�
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
+## 第四天：Agent 评测与优化
+
+基于第三天已运行的 Agent 建立评测基线、诊断并优化。完整记录见 `docs/day-4-agent-optimization.md`。
+
+### 评测用例与运行方式
+
+```bash
+# 真实模型基线 / 复测（需 .env 配好 MODEL_API_KEY）
+python tests/agent/run_eval.py --backend real --tag baseline
+python tests/agent/run_eval.py --backend real --tag retest
+
+# Mock 链路（无模型额度时验证协议与失败链路，非真实模型）
+python tests/agent/run_eval.py --backend mock --tag baseline
+```
+
+- 用例集在 `tests/agent/cases.py`，12 个用例覆盖正常（3）、工具（2）、不需工具（1）、
+  模糊（1）、超范围/安全（3）、失败（1，仅 Mock）、上下文（1）。
+- 运行器自起**独立临时库**后端，不碰真实账本；运行前注入固定练习数据，保证基线/复测数据一致。
+- 结果写入 `tests/agent/results/*.json`，含运行配置、逐例通过情况、工具调用、回复文本、
+  耗时与 token 用量，已去敏（无密钥/令牌/密码）。
+- `--backend mock` 额外自起本地 Mock 服务；**Mock 结果不能写成真实模型优化通过**。
+
+### 本次优化
+
+1. `fix(tools)`：`month_summary` 参数改为严格 `YYYY-MM` 校验并限制年份 2000—2100，
+   非法输入返回可读错误（旧实现会把 `2026-1`、`9999-01` 静默接受）。
+2. `test(agent)`：新增评测框架与 `tests/agent/test_tools.py` 边界回归（15 条）。
+
+### 复现要点
+
+- 真实模型基线/复测均为 11/11 通过、工具 10/10 正确；延迟受推理模型影响有波动，不作优化结论。
+- 边界对照与前后数据见 `docs/day-4-agent-optimization.md` 第 4 节。
+
 ## 测试
 
 ```bash
 uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 ```
 
-16 条用例，覆盖登录链路、鉴权分支（无令牌 / 伪造 / 非 Bearer / 空令牌）、令牌过期、退出后旧令牌失效、
-记账 CRUD 与汇总、越权删除、金额与月份参数校验。
+31 条用例：16 条登录/记账回归 + 15 条 Agent 工具边界回归（`tests/agent/test_tools.py`）。
+覆盖登录链路、鉴权分支（无令牌 / 伪造 / 非 Bearer / 空令牌）、令牌过期、退出后旧令牌失效、
+记账 CRUD 与汇总、越权删除、金额与月份参数校验，以及 `month_summary` 的身份隔离与参数范围。
 
 ## 数据保存
 
