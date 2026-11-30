@@ -130,6 +130,18 @@ def _stream(messages: list[dict[str, Any]]):
 async def chat_completions(request: Request):
     body = await request.json()
     messages = body.get("messages", [])
+
+    # 受控失败模式：供第四天评测「模型失败 → AG-UI RUN_ERROR」链路使用。
+    # 只在练习评测里显式触发，不验证真实模型语义。
+    user_msgs = [m for m in messages if m.get("role") == "user"]
+    if user_msgs and "触发失败模式" in str(user_msgs[-1].get("content", "")):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"message": "simulated model failure for eval", "type": "eval_failure"}},
+        )
+
     if body.get("stream"):
         return StreamingResponse(_stream(messages), media_type="text/event-stream")
     # 非流式：拼出完整回复（Agent 用不到，但保持兼容）
