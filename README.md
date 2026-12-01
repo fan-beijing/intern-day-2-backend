@@ -53,7 +53,7 @@ app/
     activity.py  /activity/* 设置、安排、三个操作、周统计
     agent.py     POST /agent（记账助手 AG-UI）
     activity_agent.py  POST /agent/activity（活动助手 AG-UI，四个只读工具）
-tests/           接口与算法回归用例（pytest，53 条）
+tests/           接口与算法回归用例（pytest，54 条）
 Dockerfile       运行镜像：uv 按 uv.lock 安装依赖
 compose.yaml     独立启动 + 命名卷
 .devcontainer/   开发容器（git + uv）
@@ -368,7 +368,7 @@ curl -s localhost:8000/activity/day -H "Authorization: Bearer $TOKEN"
 uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 ```
 
-53 条用例：
+54 条用例：
 
 - 16 条登录/记账回归：登录链路、鉴权分支（无令牌 / 伪造 / 非 Bearer / 空令牌）、令牌过期、退出后旧令牌失效、记账 CRUD 与汇总、越权删除、金额与月份参数校验。
 - 15 条 Agent 工具边界回归（`tests/agent/test_tools.py`）：`month_summary` 的身份隔离与参数范围。
