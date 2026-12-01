@@ -1,14 +1,18 @@
-# 雪庐记账 · 后端（intern-day-2-backend）
+# 雪庐日常 · 后端（intern-day-2-backend）
 
-登录鉴权 + 个人记账接口。Python + FastAPI，数据落 SQLite，容器启动时自动建表并创建练习账号。
+登录鉴权 + 个人记账 + 久坐活动助手。Python + FastAPI，数据落 SQLite，容器启动时自动建表并创建练习账号。
 
 ## 功能范围
 
 **必做**：健康检查、账号密码登录、获取当前用户、退出登录，四个接口都由后端真实校验。
 
-**自选功能**：个人记账。按月新增、查询、删除账目，并返回月度收支汇总；所有账目接口都校验登录状态，并且只能操作本人的数据。
+**第二天自选功能**：个人记账。按月新增、查询、删除账目，并返回月度收支汇总；所有账目接口都校验登录状态，并且只能操作本人的数据。
 
-**不包含**（按任务说明不做）：注册、找回密码、短信/第三方登录、角色权限。
+**第三天**：记账助手 Agent（Microsoft Agent Framework + AG-UI），只挂一个只读汇总工具。
+
+**第五天**：久坐活动助手。用户设置工作时段、上下午可活动时段、免打扰和每日次数；系统按规则生成当天安排；用户可以完成、推迟、跳过；提供周统计与页面内提醒。活动助手 Agent 只有只读工具，安排必须由用户确认后经 REST 接口保存。
+
+**不包含**（按任务说明不做）：注册、找回密码、短信/第三方登录、角色权限；传感器与真实健康数据；系统推送。
 
 ### 验收条件
 
@@ -36,14 +40,20 @@ app/
   main.py        应用入口：CORS、路由装配、启动时建表 + 建练习账号
   config.py      配置读取与校验（缺 SEED_PASSWORD 直接给出可操作提示）
   db.py          引擎、会话工厂、建表
-  models.py      users / sessions / entries 三张表
+  models.py      users / sessions / entries / activity_settings / activity_plans
   schemas.py     出入参定义（金额对外是元、落库是分；时间统一带 UTC 标记）
+  schemas_activity.py  活动助手的出入参（时段用 HH:MM，安排时间用带偏移的 ISO）
   security.py    bcrypt 哈希、不透明令牌、SHA-256 摘要
   deps.py        Bearer 令牌鉴权依赖
+  activity_time.py     排程纯函数：时间解析、可活动窗口、免打扰、建议生成、推迟定位
+  activity_service.py  业务层：设置、当天安排、三个操作、周统计、提醒（路由与 Agent 共用）
   routers/
     auth.py      /auth/login、/auth/me、/auth/logout
     ledger.py    /ledger/entries、/ledger/summary
-tests/           接口回归用例（pytest，16 条）
+    activity.py  /activity/* 设置、安排、三个操作、周统计
+    agent.py     POST /agent（记账助手 AG-UI）
+    activity_agent.py  POST /agent/activity（活动助手 AG-UI，四个只读工具）
+tests/           接口与算法回归用例（pytest，53 条）
 Dockerfile       运行镜像：uv 按 uv.lock 安装依赖
 compose.yaml     独立启动 + 命名卷
 .devcontainer/   开发容器（git + uv）
@@ -288,21 +298,87 @@ python tests/agent/run_eval.py --backend mock --tag baseline
 - 真实模型基线/复测均为 11/11 通过、工具 10/10 正确；延迟受推理模型影响有波动，不作优化结论。
 - 边界对照与前后数据见 `docs/day-4-agent-optimization.md` 第 4 节。
 
+## 第五天：久坐活动助手
+
+### 功能
+
+1. 设置：工作时段、上午/下午可活动时段、免打扰时段（可跨零点）、每天安排次数、提醒开关、推迟后的默认处理。
+2. 生成：按设置与当天已有安排生成待执行的活动，不覆盖已有操作；时段的排序与间隔由后端计算。
+3. 操作：完成、推迟、今天不方便。推迟会找当天后面至少 15 分钟的空位；排不下时按偏好提示或顺延次日。
+4. 统计：本周计划、完成、推迟、跳过数量，以及每天明细。
+5. 提醒：页面内提示待处理活动，关闭提醒开关后不再返回提醒。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET / PUT | /activity/settings | 读取 / 保存设置 |
+| GET | /activity/day?date= | 当天安排、统计与提醒 |
+| POST | /activity/day/generate | 按设置生成当天安排 |
+| GET | /activity/suggestion?date=&target= | 生成建议（不落库） |
+| POST | /activity/plans | 保存一批安排（确认建议或手动添加） |
+| POST | /activity/plans/{id}/complete | 完成 |
+| POST | /activity/plans/{id}/postpone | 推迟 |
+| POST | /activity/plans/{id}/skip | 今天不方便 |
+| GET | /activity/week?date= | 本周统计 |
+| POST | /agent/activity | 活动助手 AG-UI 端点（需登录） |
+
+字段、错误码与返回示例见 `docs/day-5-activity-assistant.md`。
+
+### 时间与时区
+
+库里存「日期 + 当天分钟数」，出参时拼成带固定偏移的 ISO 字符串（默认 `+08:00`）。这样 SQLite 不涉及时区换算，前端也不需要猜。换时区部署只需改 `APP_UTC_OFFSET_MINUTES`，不动已有数据。
+
+### Agent 的权限边界
+
+活动助手挂四个只读工具：当天安排、当前设置、建议生成、周统计。没有任何写操作工具。完成、推迟、跳过、保存建议都必须由用户在页面上点按钮，走 REST 接口，由与页面相同的业务层校验后写库。模型给出落在免打扰时段的时间时，保存会返回 409 并给出具体原因。
+
+未配置 `MODEL_API_KEY` 时 `/agent` 与 `/agent/activity` 都不注册，其余接口照常可用。
+
+### 容器
+
+```bash
+cp .env.example .env            # 设置 SEED_PASSWORD；需要对话再填 MODEL_API_KEY
+docker network create intern-day-shared   # 只需一次，供前端 Runtime 访问本服务
+docker compose up --build -d
+docker compose ps               # 期待 api 为 Up (healthy)
+```
+
+容器内监听 `0.0.0.0:8000`，数据在命名卷 `intern-day-2-backend-data` 的 `/app/data/app.db`。
+
+### 验证
+
+```bash
+# 登录
+curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"demo","password":"<你的练习密码>"}'
+
+# 设置、生成、当天安排
+curl -s localhost:8000/activity/settings -H "Authorization: Bearer $TOKEN"
+curl -s -X POST localhost:8000/activity/day/generate -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"target":2}'
+curl -s localhost:8000/activity/day -H "Authorization: Bearer $TOKEN"
+```
+
+`POST /agent/activity` 无令牌时返回 401，令牌无效时也不会进入模型调用。
+
 ## 测试
 
 ```bash
 uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 ```
 
-31 条用例：16 条登录/记账回归 + 15 条 Agent 工具边界回归（`tests/agent/test_tools.py`）。
-覆盖登录链路、鉴权分支（无令牌 / 伪造 / 非 Bearer / 空令牌）、令牌过期、退出后旧令牌失效、
-记账 CRUD 与汇总、越权删除、金额与月份参数校验，以及 `month_summary` 的身份隔离与参数范围。
+53 条用例：
+
+- 16 条登录/记账回归：登录链路、鉴权分支（无令牌 / 伪造 / 非 Bearer / 空令牌）、令牌过期、退出后旧令牌失效、记账 CRUD 与汇总、越权删除、金额与月份参数校验。
+- 15 条 Agent 工具边界回归（`tests/agent/test_tools.py`）：`month_summary` 的身份隔离与参数范围。
+- 23 条活动助手回归（`tests/test_activity.py`）：排程纯函数（时间解析、窗口裁剪、跨零点免打扰、间隔、推迟位移下界、窗口排满）与接口（设置校验、生成与重复生成、完成与重复完成 409、推迟与排满 409、跳过、免打扰内 409、时段外 409、未知类型 422、他人记录 404、建议不落库、确认保存、周统计口径、提醒开关）。
 
 ## 数据保存
 
 `compose.yaml` 把 `/app/data` 挂到命名卷 `intern-day-2-backend-data`：
 
-- `docker compose down` **不丢**数据，重启后账目与用户仍在；
+- `docker compose down` **不丢**数据，重启后账目、活动设置与安排、用户仍在；
 - 会话也存在同一个库里，所以重启后未过期的令牌依然有效；
 - `docker compose down -v` 才会彻底清空，下次启动重新建表并重建练习账号。
 
@@ -322,6 +398,10 @@ uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 | 退出登录 | 退出后再用旧令牌 | `401` |
 | 自选功能 | 新增收入与支出、按月查询、删除 | 汇总与列表数值一致；删除他人记录 `404` |
 | 重启验证 | `docker compose down` 后再 `up -d` | 服务恢复，账目数据保留 |
+| 活动助手（第五天） | 生成 3 条安排 → 完成 → 推迟 → 跳过 → 刷新 | 状态依次为 completed / postponed(14:50→15:05) / skipped，刷新后不变 |
+| 免打扰校验 | 手动添加 12:30（免打扰 12:00—13:30） | `409`：「12:30 落在免打扰时段（12:00—13:30）内」 |
+| 建议不落库 | `GET /activity/suggestion` 后再查当天 | 建议条数为 0 变化，确认保存后才有记录 |
+| 容器内 Agent | 容器链路对话「今天还剩几条没完成」 | 正确读到 1 条未完成、1 条已完成，页面无 JS 错误 |
 
 自动化结果：`pytest` 16 项全部通过；前端联调时用真实浏览器走完登录 → 记账 → 刷新 → 退出，接口全部按预期响应。
 
