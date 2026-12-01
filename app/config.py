@@ -31,6 +31,9 @@ class Settings:
         ]
         self.seed_username = os.getenv("SEED_USERNAME", "demo")
         self.seed_password = os.getenv("SEED_PASSWORD", "")
+        # 活动安排的时间只按本地墙上时间存取，出参时补上这个偏移量（默认东八区）。
+        # 换时区部署时改这一个值即可，无需改动库里的数据。
+        self.utc_offset_minutes = int(os.getenv("APP_UTC_OFFSET_MINUTES", "480"))
 
     def validate(self) -> None:
         if not self.seed_password:
@@ -42,6 +45,8 @@ class Settings:
             raise ConfigError("SEED_PASSWORD 不能超过 72 字节（bcrypt 的输入上限）。")
         if self.session_ttl_minutes <= 0:
             raise ConfigError("SESSION_TTL_MINUTES 必须是正整数。")
+        if not -720 <= self.utc_offset_minutes <= 840:
+            raise ConfigError("APP_UTC_OFFSET_MINUTES 必须在 -720 到 840 之间（分钟）。")
 
 
 @lru_cache(maxsize=1)
