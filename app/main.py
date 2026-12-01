@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.agent_config import AgentSettings
 from app.config import ConfigError, settings
 from app.db import SessionLocal, init_db
-from app.routers import activity, auth, ledger
+from app.routers import activity, auth, ledger, summary
 from app.seed import ensure_seed_user
 
 
@@ -50,6 +50,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(ledger.router)
 app.include_router(activity.router)
+app.include_router(summary.router)
 
 # 第三天：配置了模型密钥才注册受登录保护的 AG-UI 端点（POST /agent）。
 # 第五天：活动助手用同一个开关注册第二个端点（POST /agent/activity）。
@@ -97,6 +98,8 @@ def root() -> dict[str, object]:
             "/activity/plans/{id}/postpone",
             "/activity/plans/{id}/skip",
             "/activity/week",
+            "/summary/daily",
+            "/summary/daily/trigger",
             "/agent (AG-UI, 需登录)",
             "/agent/activity (AG-UI, 需登录)",
         ],
