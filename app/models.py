@@ -41,6 +41,8 @@ class User(Base):
         back_populates="user", uselist=False
     )
     activity_plans: Mapped[list["ActivityPlan"]] = relationship(back_populates="user")
+    activity_events: Mapped[list["ActivityEvent"]] = relationship(back_populates="user")
+    daily_reports: Mapped[list["DailyReport"]] = relationship(back_populates="user")
 
 
 class AuthSession(Base):
@@ -146,3 +148,52 @@ class ActivityPlan(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
     user: Mapped[User] = relationship(back_populates="activity_plans")
+
+
+class ActivityEvent(Base):
+    """活动操作事件：完成 / 推迟 / 今天不方便，各写一行。
+
+    第五天只保存了安排的当前状态与 postpone_count，无法回答「某一天发生了几次推迟」。
+    日报需要按自然日统计操作次数，因此补这张最小事件表：不追求完整审计，只记录
+    用户、动作、发生日期和发生时刻。历史安排没有事件，统计时按 0 次处理。
+    """
+
+    __tablename__ = "activity_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    plan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    # 操作发生地本地自然日（Asia/Shanghai），由业务层按统一时区换算后写入
+    event_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="activity_events")
+
+
+class DailyReport(Base):
+    """每日活动总结：同一用户同一自然日只保留一行有效日报。"""
+
+    __tablename__ = "daily_reports"
+    __table_args__ = (
+        UniqueConstraint("user_id", "report_date", name="uq_daily_report_user_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    report_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+
+    status: Mapped[str] = mapped_column(String(16), default="generating", index=True)
+    # 统计快照：存 JSON 字符串，避免为每种数字加一列；由后端计算，Agent 不参与
+    stats_json: Mapped[str] = mapped_column(String(2000), default="{}")
+    review: Mapped[str] = mapped_column(String(1000), default="")
+    advice: Mapped[str] = mapped_column(String(500), default="")
+    sedentary_note: Mapped[str] = mapped_column(String(300), default="")
+    # 失败原因只写可排查的简短文本，不含堆栈、密钥或整段提示词
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="daily_reports")
