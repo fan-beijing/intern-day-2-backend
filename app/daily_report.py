@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.models import ActivityEvent, ActivityPlan, DailyReport, utcnow
+from app.models import ActivityEvent, ActivityPlan, DailyReport, User, utcnow
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -219,11 +219,12 @@ def report_payload(report: DailyReport) -> dict[str, object]:
     }
 
 
-def users_with_activity(db: Session, on_date: date) -> list[int]:
-    """调度任务用：找出当天有安排或设置的活跃用户，避免给空库里的每个人投递。"""
-    rows = db.execute(
-        select(ActivityPlan.user_id)
-        .where(ActivityPlan.scheduled_on == on_date)
-        .union(select(ActivityEvent.user_id).where(ActivityEvent.event_date == on_date))
-    ).scalars().all()
+def users_for_daily_report(db: Session) -> list[int]:
+    """调度任务用：所有已注册用户都需要一份当日总结。
+
+    当天没有活动记录的用户也要生成：这样的日报会明确写「当天没有活动记录，
+    数据不足」，而不是让页面永远停在「尚未生成」。没有记录不等于没有活动，
+    也不等于久坐 0 分钟，只有生成出来才能如实说明。
+    """
+    rows = db.scalars(select(User.id)).all()
     return sorted({int(user_id) for user_id in rows})

@@ -23,7 +23,7 @@ from app.daily_report import (
     local_date_of,
     local_today,
     save_report_success,
-    users_with_activity,
+    users_for_daily_report,
 )
 from app.db import SessionLocal, init_db
 from app.models import ActivityEvent, ActivityPlan, DailyReport, User, utcnow
@@ -169,15 +169,14 @@ def test_no_records_uses_explicit_note(db_session, user):
     assert stats.sedentary_note == NO_RECORD_NOTE
 
 
-def test_users_with_activity_only_returns_active(db_session, user):
-    target = date(2026, 12, 7)  # 用一个没有历史数据的日期，避免共享库里其他测试的记录
-    db_session.add(_plan(user.id, target, 600))
+def test_users_for_daily_report_includes_users_without_activity(db_session, user):
+    """没有活动记录的用户也要生成日报：由 Agent 如实写「数据不足」。"""
     inactive = User(username="inactive", password_hash="x", created_at=utcnow())
     db_session.add(inactive)
     db_session.commit()
-    active_ids = users_with_activity(db_session, target)
-    assert user.id in active_ids
-    assert inactive.id not in active_ids
+    ids = users_for_daily_report(db_session)
+    assert user.id in ids
+    assert inactive.id in ids
 
 
 # ── 三个操作写事件 ──────────────────────────────────────────────────────────

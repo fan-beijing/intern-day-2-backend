@@ -93,13 +93,13 @@ async def ping(ctx: dict) -> str:
 async def schedule_daily_reports(ctx: dict) -> dict[str, object]:
     """cron 调度：确定目标日期，为需要生成日报的用户投递任务。"""
     from app.db import SessionLocal
-    from app.daily_report import users_with_activity
+    from app.daily_report import users_for_daily_report
 
     report_date = target_date_for_schedule()
     date_iso = report_date.isoformat()
 
     with SessionLocal() as db:
-        user_ids = users_with_activity(db, report_date)
+        user_ids = users_for_daily_report(db)
 
     redis = ctx["redis"]
     queued = 0
