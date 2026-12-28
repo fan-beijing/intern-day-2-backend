@@ -384,7 +384,7 @@ docker compose ps                         # api / worker / redis 三个服务都
 docker compose logs -f worker             # 看调度、入队、执行与保存日志
 ```
 
-四个服务：`web` 在前端项目，`api`（8000）、`worker`、`redis` 在本项目。Redis 用 `redislite` 捆绑的二进制跑在 Python 容器里，数据在命名卷 `intern-day-2-backend-redis-data` 的 `/data/redis.db`，开启了 appendonly。Redis 只加入容器内部网络，没有映射公网端口；本机调试可临时加 `127.0.0.1:6379:6379`。
+四个服务：`web` 在前端项目，`api`（8000）、`worker`、`redis` 在本项目。Redis 由 `Dockerfile.redis` 安装 Debian 官方 `redis-server` 包运行，数据在命名卷 `intern-day-2-backend-redis-data` 的 `/data`，开启了 appendonly 与定时快照。Redis 只加入容器内部网络，没有映射公网端口；本机调试可临时加 `127.0.0.1:6379:6379`。
 
 ### 日期与统计口径
 
@@ -403,7 +403,7 @@ cron 00:05 → schedule_daily_reports（确定目标日期，逐个用户投递�
            → 读库统计（短事务）→ Agent 写回顾与建议 → 校验 → 写回日报
 ```
 
-任务参数只有用户 id 和日期，不含密码、Token 或整段敏感数据。稳定 job_id 是 `daily-report:<user_id>:<date>`，减少重复入队；数据库 `(user_id, report_date)` 唯一约束才是幂等的最终保障。已有成功日报直接复用；临时异常最多重试 3 次，最终失败写 `failed` 和简短原因，不保存编造的总结。
+任务参数只有用户 id 和日期，不含密码、Token 或整段敏感数据。稳定 job_id 是 `daily-report:<user_id>:<date>`，减少重复入队；数据库 `(user_id, report_date)` 唯一约束才是幂等的最终保障。已有成功日报直接复用；临时异常最多重试 3 次，最终失败写 `failed` 和简短原因，不保存编造的总结。调度面向所有已注册用户：当天没有活动记录的用户也会生成一份日报，由 Agent 明确写「当天没有活动记录，数据不足」，不会让页面永远停在「尚未生成」。任务结果在保留期内（`keep_result` 1 小时）也不影响失败后补跑：入队被旧结果键挡住时，会先确认旧任务已结束，清掉旧键后重新入队；任务仍在排队或执行中则如实返回 `already_queued`。
 
 ### 手动补跑与演示调度
 

@@ -50,7 +50,7 @@ api（FastAPI，8000）        worker（ARQ，独立进程）       redis（容�
 
 ### 调度任务 `schedule_daily_reports`
 
-cron 触发后算出目标日期，查询当天有安排或操作事件的用户，逐个投递 `generate_daily_report`。任务标识 `daily-report:<user_id>:<date>` 稳定，减少重复入队。一个用户投递失败不影响其他人。
+cron 触发后算出目标日期，查询所有已注册用户，逐个投递 `generate_daily_report`。当天没有活动记录的用户同样会生成日报，由 Agent 明确写「当天没有活动记录，数据不足」，而不是让页面停在「尚未生成」。任务标识 `daily-report:<user_id>:<date>` 稳定，减少重复入队；同一任务仍在排队或执行中时不重复投递，已经结束但结果还在保留期内时会清掉旧结果后重新入队，保证失败后可以补跑。一个用户投递失败不影响其他人。
 
 ### 总结任务 `generate_daily_report`
 
