@@ -1,0 +1,14 @@
+FROM python:3.13-slim
+
+# 用 Debian 官方 redis-server，不用第三方打包包（对 Python 3.13 不兼容）。
+# 源指向清华镜像，避免默认源在国内网络下超时。
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list 2>/dev/null || true; \
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends redis-server \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /data
+EXPOSE 6379
+# appendonly 打开：队列与调度状态在重启后仍可恢复，练习环境够用。
+# bind 0.0.0.0 只在这个容器网络内可达，不映射公网端口。
+# protected-mode no 只在这种「不映射公网端口、仅容器网络可达」的练习环境下使用
+CMD ["redis-server", "--appendonly", "yes", "--save", "60 100", "--dir", "/data", "--bind", "0.0.0.0", "--protected-mode", "no"]

@@ -362,6 +362,74 @@ curl -s localhost:8000/activity/day -H "Authorization: Bearer $TOKEN"
 
 `POST /agent/activity` 无令牌时返回 401，令牌无效时也不会进入模型调用。
 
+## 第二周第一天：Redis + ARQ 每日活动总结
+
+### 三个组件的分工
+
+Redis、队列和业务数据库不是一回事：
+
+- **Redis** 存队列、调度状态与任务结果。它记住「谁要生成哪一天的日报、任务排到没有、上次结果是什么」，重启后还能恢复。队列数据有过期时间，不属于长期业务记录。
+- **业务数据库（SQLite）** 存用户、活动安排、操作事件和已生成的日报。日报一旦成功保存就长期有效，刷新页面或重启 API 都能查到。Redis 里的任务结果不能代替它。
+- **ARQ Worker** 是独立进程，负责按 cron 投递任务、从队列取任务并执行。API 只投递任务后立即返回，不等待模型，也不在请求线程里生成日报。
+
+API 和 Worker 共用同一个后端镜像、同一份 `DATABASE_URL` 和同一个数据卷，但启动命令不同（`uvicorn` 对 `python -m app.worker`）。进程分开的好处是模型调用慢或失败不会拖住 HTTP 请求，Worker 重启也不影响 API 在线。
+
+### 启动与持久化
+
+```bash
+docker network create intern-day-shared   # 若还没有
+cp .env.example .env                      # 设置 SEED_PASSWORD，需要日报再填 MODEL_API_KEY
+docker compose up --build -d
+docker compose ps                         # api / worker / redis 三个服务都应在运行
+docker compose logs -f worker             # 看调度、入队、执行与保存日志
+```
+
+四个服务：`web` 在前端项目，`api`（8000）、`worker`、`redis` 在本项目。Redis 用 `redislite` 捆绑的二进制跑在 Python 容器里，数据在命名卷 `intern-day-2-backend-redis-data` 的 `/data/redis.db`，开启了 appendonly。Redis 只加入容器内部网络，没有映射公网端口；本机调试可临时加 `127.0.0.1:6379:6379`。
+
+### 日期与统计口径
+
+统一用 Asia/Shanghai。日报日期指记录所属的自然日，生成时间单独存 `generated_at`。默认每天 **00:05** 生成前一天的完整总结，例如 12 月 3 日 00:05 处理的是 12 月 2 日 00:00 到 12 月 3 日 00:00 之前的记录。Worker 的 `timezone` 显式设为东八区，不读容器默认时区。
+
+- 计划数按 `scheduled_on` 归属当天。跨日推迟会在次日生成一条 `rollover` 来源的安排，它只是同一活动的另一种时间表示，统计时排除，避免一次推迟变成两天各一条计划。
+- 完成、跳过、未完成按安排当时的状态统计。
+- 推迟次数来自 `activity_events` 里的 postpone 事件，按事件发生的本地日期归属。它是**操作次数**，可能与完成数重叠，不参与「计划数 = 完成 + 跳过 + 未完成」的加总。
+- 当前没有用户自报久坐时长的入口，日报固定显示「未记录久坐时长，无法判断实际久坐情况」。这不是「久坐 0 分钟」，也不是从活动状态反推的久坐时间。
+
+### 任务链路
+
+```text
+cron 00:05 → schedule_daily_reports（确定目标日期，逐个用户投递）
+           → generate_daily_report(user_id, report_date)
+           → 读库统计（短事务）→ Agent 写回顾与建议 → 校验 → 写回日报
+```
+
+任务参数只有用户 id 和日期，不含密码、Token 或整段敏感数据。稳定 job_id 是 `daily-report:<user_id>:<date>`，减少重复入队；数据库 `(user_id, report_date)` 唯一约束才是幂等的最终保障。已有成功日报直接复用；临时异常最多重试 3 次，最终失败写 `failed` 和简短原因，不保存编造的总结。
+
+### 手动补跑与演示调度
+
+```bash
+# 补跑某一天（只能操作当前登录用户，未来日期返回 422）
+curl -s -X POST localhost:8000/summary/daily/trigger \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"date":"2026-11-30"}'
+
+# 查询；省略 date 时默认最近一个已结束自然日
+curl -s localhost:8000/summary/daily -H "Authorization: Bearer $TOKEN"
+```
+
+手动接口入队后立即返回 `queued` / `already_queued` / `already_reported`；Redis 不可用时返回 503，不会假装入队成功。
+
+要看自动调度，把 `SUMMARY_CRON_HOUR=-1` 写进 `.env` 并重启 worker，cron 会每分钟触发一次，日志里能看到调度、入队、执行、保存四步。演示完改回 `0` / `5` 并重启 worker 恢复默认。服务停机期间漏掉的日期不会自动补跑，可用上面的手动接口按日期补。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/summary/daily?date=` | 查询日报，缺省为昨天；未生成时返回 `state=missing` |
+| POST | `/summary/daily/trigger` | 补跑指定日期，立即返回任务状态 |
+
+日报只按当前登录身份查询，修改 URL 里的日期也读不到别人的记录。
+
 ## 测试
 
 ```bash
@@ -403,7 +471,7 @@ uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 | 建议不落库 | `GET /activity/suggestion` 后再查当天 | 建议条数为 0 变化，确认保存后才有记录 |
 | 容器内 Agent | 容器链路对话「今天还剩几条没完成」 | 正确读到 1 条未完成、1 条已完成，页面无 JS 错误 |
 
-自动化结果：`pytest` 16 项全部通过；前端联调时用真实浏览器走完登录 → 记账 → 刷新 → 退出，接口全部按预期响应。
+自动化结果：`pytest` 全部通过（第二周新增统计、幂等、接口权限与入队失败用例）。
 
 实际执行的命令与响应见 [`docs/verification.md`](docs/verification.md)，接口总览截图见
 [`docs/screenshots/01-swagger.png`](docs/screenshots/01-swagger.png)。
@@ -415,3 +483,6 @@ uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 - 前后端是两个独立 Compose 项目，容器之间没有服务发现，靠浏览器直连宿主机端口联调；
   生产环境更常见的是 Nginx 反向代理统一入口。
 - 未做限流与登录失败次数限制，练习场景未引入。
+- 日报的自动调度只处理「昨天」，服务停机期间漏掉的日期需要手动补跑，没有做补偿调度。
+- Redis 练习环境不开密码，只绑容器网络；不要把它暴露到公网或共享网络。
+- 跨日顺延的安排标为 `rollover`，不计入次日计划数；这种安排若在次日完成，也不会计入次日日报的完成数。

@@ -24,7 +24,8 @@ TimeStr = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 ActivityType = Literal["walk", "water", "stretch", "stand"]
 ActivityStatus = Literal["planned", "completed", "postponed", "skipped"]
-ActivitySource = Literal["rule", "agent", "manual"]
+# rollover 是跨日顺延产生的行，只用于统计去重，前端按「已顺延」展示
+ActivitySource = Literal["rule", "agent", "manual", "rollover"]
 
 
 class WindowOut(BaseModel):

@@ -24,7 +24,8 @@ from app.activity_time import (
     to_iso,
 )
 from app.config import settings as app_settings
-from app.models import ActivityPlan, ActivitySettings, utcnow
+from app.daily_report import ROLLOVER_SOURCE, local_today
+from app.models import ActivityEvent, ActivityPlan, ActivitySettings, utcnow
 from app.schemas_activity import ActivitySettingsIn
 
 # 状态语义：
@@ -59,6 +60,21 @@ class PlanConflict(Exception):
 def now_local() -> datetime:
     """当前本地时间（不带时区），便于和「日期 + 分钟」比较。"""
     return datetime.now()
+
+
+def _record_event(db: Session, user_id: int, plan_id: int, action: str) -> None:
+    """记一条操作事件，供每日总结按自然日统计次数。
+
+    事件与安排同事务提交：要么都成功，要么都不写，不出现「状态改了但统计没记」。
+    """
+    db.add(
+        ActivityEvent(
+            user_id=user_id,
+            plan_id=plan_id,
+            action=action,
+            event_date=local_today(),
+        )
+    )
 
 
 def _offset_minutes() -> int:
@@ -389,6 +405,7 @@ def complete(db: Session, user_id: int, plan_id: int) -> ActivityPlan:
 
     plan.status = "completed"
     plan.completed_at = utcnow()
+    _record_event(db, user_id, plan.id, "complete")
     db.commit()
     db.refresh(plan)
     return plan
@@ -425,6 +442,7 @@ def postpone(db: Session, user_id: int, plan_id: int) -> tuple[ActivityPlan, str
     plan.scheduled_minute = slot
     plan.postpone_count += 1
     plan.status = "postponed"
+    _record_event(db, user_id, plan.id, "postpone")
     db.commit()
     db.refresh(plan)
     return plan, None
@@ -445,8 +463,10 @@ def _move_to_next_day(
     plan.status = "postponed"
     plan.postpone_count += 1
     plan.skip_reason = "当天已排满，已顺延至次日"
-    db.commit()
+    _record_event(db, user_id, plan.id, "postpone")
 
+    # 顺延出来的这一条只是同一活动的另一种时间表示。标成 rollover，
+    # 日报统计次日计划数时排除它，避免「一次推迟 = 两天各一条计划」。
     moved = ActivityPlan(
         user_id=user_id,
         scheduled_on=tomorrow,
@@ -455,7 +475,7 @@ def _move_to_next_day(
         title=plan.title,
         description=plan.description,
         status="planned",
-        source="manual",
+        source=ROLLOVER_SOURCE,
     )
     db.add(moved)
     db.commit()
@@ -474,6 +494,7 @@ def skip(
 
     plan.status = "skipped"
     plan.skip_reason = (reason or "今天不方便")[:100]
+    _record_event(db, user_id, plan.id, "skip")
     db.commit()
     db.refresh(plan)
     return plan
