@@ -25,8 +25,8 @@ from app.activity_time import (
 )
 from app.config import settings as app_settings
 from app.daily_report import ROLLOVER_SOURCE, local_today
-from app.models import ActivityEvent, ActivityPlan, ActivitySettings, utcnow
-from app.schemas_activity import ActivitySettingsIn
+from app.models import ActivityEvent, ActivityPlan, ActivitySettings, ActivityTemplate, utcnow
+from app.schemas_activity import ActivitySettingsIn, TemplateIn
 
 # 状态语义：
 #   planned   已计划，等待执行
@@ -55,6 +55,10 @@ class PlanConflict(Exception):
         super().__init__(message)
         self.message = message
         self.errors = errors or []
+
+
+class TemplateNotFound(Exception):
+    """模板不存在或不属于当前用户。与 PlanNotFound 一样统一返回 404。"""
 
 
 def now_local() -> datetime:
@@ -138,6 +142,118 @@ def windows_payload(row: ActivitySettings) -> list[dict[str, object]]:
         }
         for window in rules_of(row).windows()
     ]
+
+
+# ── 自定义活动模板 ──────────────────────────────────────────────────────────
+
+def template_payload(row: ActivityTemplate) -> dict[str, object]:
+    return {
+        "id": row.id,
+        "activity_type": row.activity_type,
+        "title": row.title,
+        "description": row.description,
+        "duration_minutes": row.duration_minutes,
+        "archived_at": row.archived_at.isoformat() if row.archived_at else None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def list_templates(db: Session, user_id: int) -> list[ActivityTemplate]:
+    """默认只返回本人未归档的模板；归档的不再出现在可选列表中。"""
+    return list(
+        db.scalars(
+            select(ActivityTemplate)
+            .where(
+                ActivityTemplate.user_id == user_id,
+                ActivityTemplate.archived_at.is_(None),
+            )
+            .order_by(ActivityTemplate.id)
+        ).all()
+    )
+
+
+def template_of(db: Session, user_id: int, template_id: int) -> ActivityTemplate:
+    """只按当前身份取模板；他人的模板与不存在返回同一个 404。"""
+    row = db.scalar(
+        select(ActivityTemplate).where(
+            ActivityTemplate.id == template_id,
+            ActivityTemplate.user_id == user_id,
+        )
+    )
+    if row is None:
+        raise TemplateNotFound("这条活动模板不存在")
+    return row
+
+
+def create_template(db: Session, user_id: int, payload: TemplateIn) -> ActivityTemplate:
+    row = ActivityTemplate(
+        user_id=user_id,
+        activity_type=payload.activity_type,
+        title=payload.title,
+        description=payload.description,
+        duration_minutes=payload.duration_minutes,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def update_template(
+    db: Session, user_id: int, template_id: int, payload: TemplateIn
+) -> ActivityTemplate:
+    row = template_of(db, user_id, template_id)
+    if row.archived_at is not None:
+        raise PlanConflict("这条模板已经归档，不能再编辑。可以新建一条模板。")
+    row.activity_type = payload.activity_type
+    row.title = payload.title
+    row.description = payload.description
+    row.duration_minutes = payload.duration_minutes
+    row.updated_at = utcnow()
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def archive_template(db: Session, user_id: int, template_id: int) -> ActivityTemplate:
+    """归档只打标记、不删行；已创建的活动保存的是自己的副本，不受影响。"""
+    row = template_of(db, user_id, template_id)
+    if row.archived_at is not None:
+        raise PlanConflict("这条模板已经归档，无需重复归档。")
+    row.archived_at = utcnow()
+    row.updated_at = utcnow()
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def create_plan_from_template(
+    db: Session, user_id: int, template_id: int, scheduled_at: str
+) -> ActivityPlan:
+    """把模板内容复制成一条普通活动安排，校验与写入复用 create_plans。
+
+    任一校验失败（时间落在免打扰、时段外、重复时间、格式错误）都不会写入半条活动。
+    """
+    row = template_of(db, user_id, template_id)
+    if row.archived_at is not None:
+        raise PlanConflict("这条模板已经归档，不能用于创建活动。请选择未归档的模板，或新建一条。")
+    on_date, _ = parse_local_datetime(scheduled_at, _offset_minutes())
+    created = create_plans(
+        db,
+        user_id,
+        on_date,
+        [
+            {
+                "activity_type": row.activity_type,
+                "title": row.title,
+                "description": row.description,
+                "scheduled_at": scheduled_at,
+            }
+        ],
+        source="template",
+    )
+    return created[0]
 
 
 # ── 当日安排 ────────────────────────────────────────────────────────────────
