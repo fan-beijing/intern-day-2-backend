@@ -30,6 +30,7 @@ from app.schemas_activity import (
     ActivitySettingsOut,
     DayOut,
     DayStats,
+    FromTemplateIn,
     GenerateRequest,
     GenerateResponse,
     MessageOut,
@@ -39,6 +40,8 @@ from app.schemas_activity import (
     PostponeOut,
     SkipRequest,
     SuggestionOut,
+    TemplateIn,
+    TemplateOut,
     WeekOut,
     WindowOut,
 )
@@ -51,7 +54,7 @@ def _translate_errors() -> Iterator[None]:
     """把业务层异常翻译成 HTTP 状态码，避免每个路由重复 try/except。"""
     try:
         yield
-    except svc.PlanNotFound as exc:
+    except (svc.PlanNotFound, svc.TemplateNotFound) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except svc.PlanConflict as exc:
         # 409：请求本身合法，但与当前状态或规则冲突，用户改一下就能成功
@@ -218,6 +221,89 @@ def create_plans(
             source=payload.source,
         )
     return PlanCreateResponse(created=len(created), plans=[_plan_out(p) for p in created])
+
+
+# ── 自定义活动模板 ──────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/templates",
+    response_model=list[TemplateOut],
+    summary="我的活动模板（未归档）",
+)
+def read_templates(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[TemplateOut]:
+    """只返回当前用户的未归档模板，owner 来自登录身份。"""
+    rows = svc.list_templates(db, current_user.id)
+    return [TemplateOut(**svc.template_payload(row)) for row in rows]
+
+
+@router.post(
+    "/templates",
+    response_model=TemplateOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="新增活动模板",
+)
+def create_template(
+    payload: TemplateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TemplateOut:
+    row = svc.create_template(db, current_user.id, payload)
+    return TemplateOut(**svc.template_payload(row))
+
+
+@router.put(
+    "/templates/{template_id}",
+    response_model=TemplateOut,
+    summary="编辑活动模板",
+)
+def update_template(
+    template_id: int,
+    payload: TemplateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TemplateOut:
+    with _translate_errors():
+        row = svc.update_template(db, current_user.id, template_id, payload)
+    return TemplateOut(**svc.template_payload(row))
+
+
+@router.post(
+    "/templates/{template_id}/archive",
+    response_model=TemplateOut,
+    summary="归档活动模板",
+)
+def archive_template(
+    template_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TemplateOut:
+    """归档后默认列表不再提供该模板，已创建的活动与历史统计保持不变。"""
+    with _translate_errors():
+        row = svc.archive_template(db, current_user.id, template_id)
+    return TemplateOut(**svc.template_payload(row))
+
+
+@router.post(
+    "/plans/from-template",
+    response_model=PlanOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="从模板创建一条活动安排",
+)
+def create_plan_from_template(
+    payload: FromTemplateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PlanOut:
+    """模板内容复制成普通活动记录，之后照常走完成 / 推迟 / 跳过流程。"""
+    with _translate_errors():
+        plan = svc.create_plan_from_template(
+            db, current_user.id, payload.template_id, payload.scheduled_at
+        )
+    return _plan_out(plan)
 
 
 # ── 三个操作 ────────────────────────────────────────────────────────────────

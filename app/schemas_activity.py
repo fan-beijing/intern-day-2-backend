@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date as DateType
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.activity_time import (
     TimeFormatError,
@@ -25,7 +25,7 @@ TimeStr = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 ActivityType = Literal["walk", "water", "stretch", "stand"]
 ActivityStatus = Literal["planned", "completed", "postponed", "skipped"]
 # rollover 是跨日顺延产生的行，只用于统计去重，前端按「已顺延」展示
-ActivitySource = Literal["rule", "agent", "manual", "rollover"]
+ActivitySource = Literal["rule", "agent", "manual", "template", "rollover"]
 
 
 class WindowOut(BaseModel):
@@ -226,3 +226,51 @@ class SuggestionOut(BaseModel):
 
 class MessageOut(BaseModel):
     detail: str
+
+
+class TemplateIn(BaseModel):
+    """新增或编辑模板的入参。owner 由登录身份决定，这里不接受 user_id。"""
+
+    activity_type: ActivityType = "stretch"
+    title: str = Field(min_length=1, max_length=40)
+    description: str = Field(default="", max_length=200)
+    duration_minutes: int | None = Field(default=None, ge=1, le=120)
+
+    @field_validator("title", "description")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _check_title(self) -> "TemplateIn":
+        if not self.title:
+            raise ValueError("请填写活动名称")
+        return self
+
+
+class TemplateOut(BaseModel):
+    id: int
+    activity_type: ActivityType
+    title: str
+    description: str
+    duration_minutes: int | None = None
+    archived_at: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class FromTemplateIn(BaseModel):
+    """从模板创建当天活动：只接受模板 id 与时间，不信任请求体里的 user_id。"""
+
+    template_id: int = Field(gt=0)
+    scheduled_at: str = Field(min_length=10, max_length=40)
+
+    @model_validator(mode="after")
+    def _check_time(self) -> "FromTemplateIn":
+        from app.activity_time import parse_local_datetime
+
+        try:
+            parse_local_datetime(self.scheduled_at, 0)
+        except TimeFormatError as exc:
+            raise ValueError(str(exc)) from exc
+        return self

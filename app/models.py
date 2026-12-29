@@ -42,6 +42,7 @@ class User(Base):
     )
     activity_plans: Mapped[list["ActivityPlan"]] = relationship(back_populates="user")
     activity_events: Mapped[list["ActivityEvent"]] = relationship(back_populates="user")
+    activity_templates: Mapped[list["ActivityTemplate"]] = relationship(back_populates="user")
     daily_reports: Mapped[list["DailyReport"]] = relationship(back_populates="user")
 
 
@@ -169,6 +170,31 @@ class ActivityEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="activity_events")
+
+
+class ActivityTemplate(Base):
+    """用户自定义活动模板：保存常用活动，安排当天活动时复用。
+
+    模板与活动安排之间不建外键：从模板创建活动时把标题、说明、类型复制成一条
+    独立的 ActivityPlan，之后归档模板不会影响既有活动与历史统计。
+    归档用 archived_at 标记，不物理删除，避免误操作丢数据。
+    """
+
+    __tablename__ = "activity_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    activity_type: Mapped[str] = mapped_column(String(16), default="stretch", nullable=False)
+    title: Mapped[str] = mapped_column(String(40), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), default="")
+    # 建议时长只作参考，用户可自行调整，不代表任何健康标准
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="activity_templates")
 
 
 class DailyReport(Base):
