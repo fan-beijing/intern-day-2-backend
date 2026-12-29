@@ -430,17 +430,40 @@ curl -s localhost:8000/summary/daily -H "Authorization: Bearer $TOKEN"
 
 日报只按当前登录身份查询，修改 URL 里的日期也读不到别人的记录。
 
+## 第二周第二天：自定义活动模板
+
+用户可以保存常用活动，并在安排当天活动时复用，前后端形成真实闭环。
+
+- 新增表 `activity_templates`：`user_id`、`activity_type`、`title`、`description`、`duration_minutes`（可空，仅作参考，可自行调整）、`archived_at` 与时间戳。启动时 `create_all` 自动建新表，不改现有活动表结构，旧数据不受影响，可重复部署。
+- 归档只写 `archived_at`，不物理删除。从模板创建活动时把名称、说明、类型复制成一条普通 `ActivityPlan`（`source='template'`），因此归档或编辑模板不会影响既有活动与日报统计。
+- owner 一律取登录身份，请求体里的 `user_id` 不参与归属；他人模板与不存在统一返回 404。
+- 时间格式、可活动时段、免打扰、重复时间等校验复用 `activity_service.create_plans`，失败时不写入任何半条活动。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/activity/templates` | 当前用户未归档模板列表 |
+| POST | `/activity/templates` | 新增模板（201） |
+| PUT | `/activity/templates/{id}` | 编辑模板；归档后返回 409 |
+| POST | `/activity/templates/{id}/archive` | 归档模板；重复归档返回 409 |
+| POST | `/activity/plans/from-template` | 按模板创建活动（201，`source=template`） |
+
+`from-template` 入参 `{template_id, scheduled_at}`：模板不存在或属于他人返回 404；模板已归档、时间冲突、免打扰或时段外返回 409 且文案可直接展示；时间格式错误返回 422。
+
 ## 测试
 
 ```bash
 uv run pytest          # 或 .venv/Scripts/python.exe -m pytest
 ```
 
-54 条用例：
+87 条用例：
 
 - 16 条登录/记账回归：登录链路、鉴权分支（无令牌 / 伪造 / 非 Bearer / 空令牌）、令牌过期、退出后旧令牌失效、记账 CRUD 与汇总、越权删除、金额与月份参数校验。
 - 15 条 Agent 工具边界回归（`tests/agent/test_tools.py`）：`month_summary` 的身份隔离与参数范围。
 - 23 条活动助手回归（`tests/test_activity.py`）：排程纯函数（时间解析、窗口裁剪、跨零点免打扰、间隔、推迟位移下界、窗口排满）与接口（设置校验、生成与重复生成、完成与重复完成 409、推迟与排满 409、跳过、免打扰内 409、时段外 409、未知类型 422、他人记录 404、建议不落库、确认保存、周统计口径、提醒开关）。
+- 27 条每日总结与队列回归（`tests/test_summary.py`、`tests/test_summary_api.py`、`tests/test_queue.py`）：统计口径、幂等与补跑重试、无记录用户调度。
+- 6 条活动模板回归（`tests/test_templates.py`）：新增/列表/编辑/归档持久化、输入校验、owner 隔离与请求体 `user_id` 注入、归档后历史活动与统计保留、从模板创建活动的推迟/跳过、异常时间不产生半条活动。
 
 ## 数据保存
 
